@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/arkhemlol/notifier"
@@ -1060,31 +1061,41 @@ func TestClient_RunRetriesTransientWorkerErrorsAndShutsDownCleanly(t *testing.T)
 func TestClient_WebhookRouteAuthenticatesRequests(t *testing.T) {
 	t.Parallel()
 
-	client := mustClient(t, Config{
-		Token:         testToken,
-		WebhookSecret: "expected-secret",
-	})
-	route := client.Routes()[0]
+	synctest.Test(t, func(t *testing.T) {
+		client := mustClient(t, Config{
+			Token:         testToken,
+			WebhookSecret: "expected-secret",
+		})
 
-	for _, test := range []struct {
-		name   string
-		secret string
-		status int
-	}{
-		{name: "invalid secret", secret: "wrong-secret", status: http.StatusForbidden},
-		{name: "valid secret", secret: "expected-secret", status: http.StatusOK},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 
+		go func() {
+			if err := client.Run(ctx); err != nil {
+				t.Errorf("Run() error = %v", err)
+			}
+		}()
+
+		synctest.Wait() // Wait until the webhook worker is ready to receive updates.
+
+		route := client.Routes()[0]
+
+		for _, test := range []struct {
+			name   string
+			secret string
+			status int
+		}{
+			{name: "invalid secret", secret: "wrong-secret", status: http.StatusForbidden},
+			{name: "valid secret", secret: "expected-secret", status: http.StatusOK},
+		} {
 			response := httptest.NewRecorder()
 			route.Handler.ServeHTTP(response, webhookRequest(t, test.secret))
 
 			if response.Code != test.status {
-				t.Errorf("status = %d, want %d", response.Code, test.status)
+				t.Errorf("%s: status = %d, want %d", test.name, response.Code, test.status)
 			}
-		})
-	}
+		}
+	})
 }
 
 func TestClient_WebhookHandlersOutliveRequest(t *testing.T) {

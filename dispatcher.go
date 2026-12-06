@@ -616,19 +616,9 @@ func (d *Dispatcher[T]) send(
 
 	var last sendFailure
 
-	delays := d.sendBackoff()
-	backoff := retry.BackoffFunc(func() (time.Duration, bool) {
-		delay, stop := delays.Next()
-		if stop {
-			return 0, true
-		}
+	backoff := sendRetry[T]{dispatcher: d, delays: d.sendBackoff(), work: work, waveSize: waveSize, last: &last}
 
-		delay = max(delay, last.retryAfter)
-
-		return delay, !d.withinLease(delay, work, last, waveSize)
-	})
-
-	err := retry.Do(ctx, backoff, func(ctx context.Context) error {
+	err := retry.Do(ctx, backoff.next, func(ctx context.Context) error {
 		// Before the first attempt, just check the lease hasn't expired yet.
 		// The lease was already sized for the whole plan when it was claimed,
 		// so asking again this soon would fail from scheduling delay alone,
@@ -675,6 +665,25 @@ func (d *Dispatcher[T]) send(
 	}
 
 	return last
+}
+
+type sendRetry[T any] struct {
+	dispatcher *Dispatcher[T]
+	delays     retry.Backoff
+	work       core.Work[T]
+	waveSize   int
+	last       *sendFailure
+}
+
+func (r *sendRetry[T]) next(attempt uint64) (time.Duration, bool) {
+	delay, stop := r.delays(attempt)
+	if stop {
+		return 0, true
+	}
+
+	delay = max(delay, r.last.retryAfter)
+
+	return delay, !r.dispatcher.withinLease(delay, r.work, *r.last, r.waveSize)
 }
 
 func (d *Dispatcher[T]) withinLease(delay time.Duration, work core.Work[T], lastResult sendFailure, waveSize int) bool {
