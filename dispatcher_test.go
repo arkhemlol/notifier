@@ -574,6 +574,43 @@ func TestDispatcherProviderDelayIsMinimum(t *testing.T) {
 	}
 }
 
+func TestDispatcherDefersRetryWhenProviderDelayExceedsLease(t *testing.T) {
+	t.Parallel()
+
+	const providerDelay = 2 * time.Hour
+
+	var attempts atomic.Int32
+
+	destination := &destinationFunc[int]{
+		id: "destination:one",
+		send: func(context.Context, []int) error {
+			attempts.Add(1)
+			return core.RetryableAfter(errors.New("rate limited"), providerDelay)
+		},
+	}
+	resolutions := make(chan core.Resolution, 1)
+	store := &dispatcherStore[int]{resolutions: resolutions}
+	dispatcher := mustDispatcher(t, store, 1, destination)
+	store.claimFunc = oneWorkWithLease(dispatcher, destination.id, time.Hour)
+
+	if _, err := dispatcher.Run(t.Context()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if got := attempts.Load(); got != 1 {
+		t.Errorf("Send() calls = %d, want 1", got)
+	}
+
+	select {
+	case resolution := <-resolutions:
+		if resolution.Outcome != OutcomeRetryableFailure || resolution.RetryAfter != providerDelay {
+			t.Errorf("resolution = %+v, want retryable failure with delay %v", resolution, providerDelay)
+		}
+	default:
+		t.Fatal("Run() returned without resolving the batch")
+	}
+}
+
 func TestDispatcherAttemptCancellationIsAlwaysRetryable(t *testing.T) {
 	t.Parallel()
 
