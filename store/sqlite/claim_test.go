@@ -203,43 +203,55 @@ func TestClaim_ConcurrentReclaimNeverDoubleAssignsTheSameBatch(t *testing.T) {
 	plan := planFor(t, "destination:one")
 	admit(t, store, plan, []core.Item[string]{{ID: 1, Payload: "a"}})
 
-	request := claimRequestFor(plan, 1, 10)
-	request.LeaseDuration = 20 * time.Millisecond
+	initial := claimOne(t, store, plan)
 
-	if _, err := store.Claim(t.Context(), request); err != nil {
-		t.Fatalf("Claim() setup error = %v", err)
+	_, err := store.db.ExecContext(t.Context(),
+		"UPDATE notifier_work_batches SET lease_until = 0 WHERE work_id = ?", initial.ID)
+	if err != nil {
+		t.Fatalf("expire setup lease: %v", err)
 	}
-
-	time.Sleep(40 * time.Millisecond) // let the lease expire so every racer sees it as reclaimable
 
 	const racers = 8
 
+	request := claimRequestFor(plan, 1, 10)
+	start := make(chan struct{})
+
 	var (
 		group   sync.WaitGroup
-		mu      sync.Mutex
-		claimed []core.LeaseToken
+		results [racers][]core.Work[string]
 	)
 
-	for range racers {
+	for i := range racers {
 		group.Go(func() {
+			<-start
+
 			work, err := store.Claim(t.Context(), request)
 			if err != nil {
-				t.Errorf("Claim() error = %v", err)
-				return
+				t.Errorf("racer %d: Claim() error = %v", i, err)
 			}
 
-			mu.Lock()
-			defer mu.Unlock()
-
-			for _, batch := range work {
-				claimed = append(claimed, batch.Lease)
-			}
+			results[i] = work
 		})
 	}
 
+	close(start)
 	group.Wait()
 
-	if len(claimed) != 1 {
-		t.Fatalf("Claim() handed the batch to %d racers concurrently, want exactly 1", len(claimed))
+	count := 0
+
+	for _, work := range results {
+		for _, batch := range work {
+			count++
+
+			if batch.ID != initial.ID || batch.Attempt != initial.Attempt+1 ||
+				batch.Lease == "" || batch.Lease == initial.Lease {
+				t.Errorf("Claim() = %+v, want work %s at attempt %d with a fresh lease",
+					batch, initial.ID, initial.Attempt+1)
+			}
+		}
+	}
+
+	if count != 1 {
+		t.Fatalf("Claim() returned %d batches across %d racers, want exactly 1", count, racers)
 	}
 }

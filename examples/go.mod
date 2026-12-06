@@ -5,7 +5,7 @@ go 1.27.4
 replace github.com/arkhemlol/notifier => ../
 
 require (
-	github.com/arkhemlol/notifier v0.3.2
+	github.com/arkhemlol/notifier v0.3.3
 	github.com/go-telegram/bot v1.31.1
 	modernc.org/sqlite v1.64.0
 )
