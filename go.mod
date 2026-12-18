@@ -3,7 +3,7 @@ module github.com/arkhemlol/notifier
 go 1.27.5
 
 require (
-	github.com/go-telegram/bot v1.31.1
+	github.com/go-telegram/bot v1.32.0
 	github.com/sethvargo/go-retry v0.7.0
 	// both only used in tests
 	go.uber.org/goleak v1.3.0
